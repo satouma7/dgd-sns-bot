@@ -18,6 +18,13 @@ POSTED_FILE = "posted.json"
 MAX_TITLE = 180
 MAX_LEN = 300
 MAX_IMAGE_BYTES = 1_000_000
+MAX_ARTICLE_HTML_BYTES = 2_000_000
+# Wiley's RSS omits the image for this obituary, although the article has a photo.
+# Keep the verified article image URL so scheduled runs can use it even when
+# Wiley's article page challenges automated requests.
+OBITUARY_IMAGE_URLS = {
+    "10.1111/dgd.70087": "https://onlinelibrary.wiley.com/cms/asset/39f822e8-610c-475e-adf4-435d4f502636/dgd70087-gra-0001-m.jpg",
+}
 DRY_RUN = False
 bsky_client = None
 
@@ -171,18 +178,45 @@ def format_obituary_post(entry, doi, section):
         body = body[:max_body_len - 1].rstrip(" ,;") + "…"
     return f"{body}\n{link}"
 
-def obituary_image_url(entry):
+def article_obituary_image_url(doi):
+    article_url = f"https://onlinelibrary.wiley.com/doi/{doi}"
+    try:
+        with requests.get(article_url, headers={"User-Agent": "DGD-SNS-Bot/1.0"},
+                          timeout=20, stream=True, allow_redirects=False) as response:
+            if response.status_code != 200 or "text/html" not in response.headers.get("Content-Type", "").lower():
+                return None
+            html = bytearray()
+            for chunk in response.iter_content(65536):
+                html.extend(chunk)
+                if len(html) > MAX_ARTICLE_HTML_BYTES:
+                    return None
+    except requests.RequestException:
+        return None
+    article_id = doi.rsplit("/", 1)[-1].replace(".", "")
+    pattern = (rf'(?:https://onlinelibrary\.wiley\.com)?/cms/asset/[a-f0-9-]+'
+               rf'/{re.escape(article_id)}-(?:gra|fig)-\d{{4}}-m\.(?:jpe?g|png|webp)')
+    match = re.search(pattern, unescape(html.decode("utf-8", errors="replace")), re.IGNORECASE)
+    if not match:
+        return None
+    image_url = match.group(0)
+    if image_url.startswith("/"):
+        image_url = "https://onlinelibrary.wiley.com" + image_url
+    return image_url
+
+def obituary_image_url(entry, doi=None):
     for content in entry.get("content") or []:
         if content.get("type") == "text/html":
             url = extract_cover_image(content.get("value") or "")
             if url:
                 return unescape(url)
-    return None
+    if doi in OBITUARY_IMAGE_URLS:
+        return OBITUARY_IMAGE_URLS[doi]
+    return article_obituary_image_url(doi) if doi else None
 
-def download_obituary_image(entry):
-    url = obituary_image_url(entry)
+def download_obituary_image(entry, doi=None):
+    url = obituary_image_url(entry, doi)
     if not url:
-        raise ValueError(f"No RSS image for obituary: {entry.title}")
+        raise ValueError(f"No RSS or article image for obituary: {entry.title}")
     parsed = urlsplit(url)
     if parsed.scheme != "https" or parsed.hostname != "onlinelibrary.wiley.com" or not parsed.path.startswith("/cms/asset/"):
         raise ValueError(f"Unexpected obituary image URL: {url}")
@@ -340,7 +374,7 @@ def main():
         elif section:
             post_text = format_obituary_post(entry, doi, section)
             try:
-                image, content_type = download_obituary_image(entry)
+                image, content_type = download_obituary_image(entry, doi)
             except Exception as e:
                 failures.append(f"Obituary image failed for {doi}: {e}")
                 continue

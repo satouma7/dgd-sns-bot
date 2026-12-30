@@ -2,13 +2,15 @@ import unittest
 from email import policy
 from email.parser import BytesParser
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from feedparser import FeedParserDict
 
 import dgd_bot
 
 IMAGE_URL = "https://onlinelibrary.wiley.com/cms/asset/example/dgd70039-toc-0001-m.png"
+SATOH_DOI = "10.1111/dgd.70087"
+SATOH_IMAGE_URL = dgd_bot.OBITUARY_IMAGE_URLS[SATOH_DOI]
 
 
 def gurdon_entry(**changes):
@@ -53,6 +55,27 @@ class ObituaryTests(unittest.TestCase):
     def test_image_url_is_taken_from_rss_html(self):
         self.assertEqual(dgd_bot.obituary_image_url(gurdon_entry()), IMAGE_URL)
         self.assertIsNone(dgd_bot.obituary_image_url(gurdon_entry(content=[])))
+
+    def test_satoh_image_is_used_when_rss_image_is_empty(self):
+        entry = gurdon_entry(title="Obituary: Noriyuki Satoh (1945–2026)", content=[])
+        with patch.object(dgd_bot, "article_obituary_image_url") as article_page:
+            self.assertEqual(dgd_bot.obituary_image_url(entry, SATOH_DOI), SATOH_IMAGE_URL)
+        article_page.assert_not_called()
+
+    def test_article_page_image_fallback_selects_this_article(self):
+        html = (f'<img src="/cms/asset/1234abcd/{SATOH_DOI.split("/")[-1].replace(".", "")}'
+                '-gra-0001-m.jpg">'
+                '<img src="/cms/asset/1234abcd/other-fig-0001-m.jpg">')
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status_code = 200
+        response.headers = {"Content-Type": "text/html; charset=utf-8"}
+        response.iter_content.return_value = [html.encode("utf-8")]
+        with patch.object(dgd_bot.requests, "get", return_value=response):
+            self.assertEqual(
+                dgd_bot.article_obituary_image_url(SATOH_DOI),
+                "https://onlinelibrary.wiley.com/cms/asset/1234abcd/dgd70087-gra-0001-m.jpg",
+            )
 
     def test_bluesky_image_keeps_doi_facet(self):
         sent = []
@@ -111,10 +134,11 @@ class ObituaryTests(unittest.TestCase):
             patch.object(dgd_bot, "load_dotenv"),
             patch.object(dgd_bot, "load_posted", return_value=[]),
             patch.object(dgd_bot, "save_posted") as save,
+            patch.object(dgd_bot, "article_obituary_image_url", return_value=None),
             patch.object(dgd_bot, "post_to_bluesky") as post,
             patch.object(dgd_bot, "send_email") as mail,
         ):
-            with self.assertRaisesRegex(RuntimeError, "No RSS image"):
+            with self.assertRaisesRegex(RuntimeError, "No RSS or article image"):
                 dgd_bot.main()
         save.assert_called_once_with([])
         post.assert_not_called()
@@ -133,10 +157,11 @@ class ObituaryTests(unittest.TestCase):
             patch.object(dgd_bot, "load_dotenv"),
             patch.object(dgd_bot, "load_posted", return_value=[]),
             patch.object(dgd_bot, "save_posted") as save,
+            patch.object(dgd_bot, "article_obituary_image_url", return_value=None),
             patch.object(dgd_bot, "post_to_bluesky", return_value=True) as post,
             patch.object(dgd_bot, "send_email", return_value=True) as mail,
         ):
-            with self.assertRaisesRegex(RuntimeError, "No RSS image"):
+            with self.assertRaisesRegex(RuntimeError, "No RSS or article image"):
                 dgd_bot.main()
         save.assert_called_once_with(["10.1111/dgd.test-article"])
         post.assert_called_once()
