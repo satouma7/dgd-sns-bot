@@ -124,6 +124,7 @@ class ObituaryTests(unittest.TestCase):
         self.assertIn("OBITUARY\nSir John B. Gurdon", posts[0][0])
         self.assertEqual(posts[0][1]["image"], b"image bytes")
         self.assertIn(posts[0][0], emails[0][0])
+        self.assertEqual(emails[0][1]["closing"], "引き続きよろしくお願いします。\n佐藤")
         self.assertEqual(emails[0][1]["attachment"],
                          (b"image bytes", "image/png", "dgd-obituary.png"))
 
@@ -167,7 +168,7 @@ class ObituaryTests(unittest.TestCase):
         post.assert_called_once()
         mail.assert_called_once()
 
-    def test_email_contains_image_attachment(self):
+    def test_email_displays_image_between_post_and_closing(self):
         with (
             patch.dict("os.environ", {
                 "MAIL_FROM": "bot@example.org",
@@ -179,12 +180,22 @@ class ObituaryTests(unittest.TestCase):
         ):
             self.assertTrue(dgd_bot.send_email(
                 "OBITUARY\nhttps://doi.org/10.1111/dgd.70039",
-                attachment=(b"image bytes", "image/png", "dgd-obituary.png")))
+                attachment=(b"image bytes", "image/png", "dgd-obituary.png"),
+                closing="引き続きよろしくお願いします。\n佐藤"))
         raw = smtp.return_value.__enter__.return_value.sendmail.call_args.args[2]
         message = BytesParser(policy=policy.default).parsebytes(raw)
         self.assertEqual(message["To"], "sato@example.org, momozu@example.org")
         self.assertEqual(message.get_body(preferencelist=("plain",)).get_content().splitlines()[0], "OBITUARY")
-        attachment = list(message.iter_attachments())[0]
+        plain = message.get_body(preferencelist=("plain",)).get_content()
+        self.assertTrue(plain.rstrip().endswith("引き続きよろしくお願いします。\r\n佐藤"))
+        html_part = message.get_body(preferencelist=("html",))
+        html = html_part.get_content()
+        related = list(message.iter_parts())[1]
+        attachment, = related.iter_attachments()
+        image_src = f'src="cid:{attachment["Content-ID"][1:-1]}"'
+        self.assertLess(html.index("https://doi.org/10.1111/dgd.70039"), html.index(image_src))
+        self.assertLess(html.index(image_src), html.index("引き続きよろしくお願いします。"))
+        self.assertEqual(attachment.get_content_disposition(), "inline")
         self.assertEqual(attachment.get_content_type(), "image/png")
         self.assertEqual(attachment.get_payload(decode=True), b"image bytes")
 

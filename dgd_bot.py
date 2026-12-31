@@ -10,7 +10,8 @@ import smtplib
 import base64
 from email.message import EmailMessage
 from email import policy
-from html import unescape
+from email.utils import make_msgid
+from html import escape, unescape
 from urllib.parse import urlsplit
 
 RSS_URL = "https://onlinelibrary.wiley.com/action/showFeed?type=etoc&feed=rss&jc=1440169x"
@@ -28,7 +29,7 @@ OBITUARY_IMAGE_URLS = {
 DRY_RUN = False
 bsky_client = None
 
-def send_email(text, attachment=None):
+def send_email(text, attachment=None, *, closing=""):
     try:
         def to_ascii(s):
             return (s or "").encode('ascii', 'ignore').decode('ascii')
@@ -40,8 +41,21 @@ def send_email(text, attachment=None):
             msg["From"] = from_addr
             msg["To"] = ", ".join(to_addrs)
             msg["Subject"] = "DGD Bot Post"
-            msg.set_content(text, charset="utf-8")
-            msg.add_attachment(image, maintype="image", subtype=content_type.split("/", 1)[1], filename=filename)
+            msg.set_content(text + ("\n\n" + closing if closing else ""), charset="utf-8")
+            image_id = make_msgid(domain="dgd-sns-bot.local")
+            body_html = escape(text).replace("\n", "<br>\n")
+            closing_html = escape(closing).replace("\n", "<br>\n")
+            msg.add_alternative(
+                f'<p>{body_html}</p>'
+                f'<p><img src="cid:{image_id[1:-1]}" alt="追悼記事の写真" '
+                'style="width:600px;max-width:100%;height:auto;"></p>'
+                f'<p>{closing_html}</p>',
+                subtype="html",
+            )
+            msg.get_body(preferencelist=("html",)).add_related(
+                image, maintype="image", subtype=content_type.split("/", 1)[1],
+                cid=image_id, filename=filename, disposition="inline",
+            )
             raw_msg = msg.as_bytes(policy=policy.SMTP)
         else:
             body_b64 = base64.b64encode(text.encode('utf-8')).decode('ascii')
@@ -385,8 +399,9 @@ def main():
             if not post_to_bluesky(post_text, image=image, image_alt=image_alt):
                 failures.append(f"Obituary Bluesky post failed: {doi}")
                 continue
-            if not send_email(MAIL_PREFIX + post_text + MAIL_SUFFIX,
-                              attachment=(image, content_type, f"dgd-obituary.{extension}")):
+            if not send_email(MAIL_PREFIX + post_text,
+                              attachment=(image, content_type, f"dgd-obituary.{extension}"),
+                              closing="引き続きよろしくお願いします。\n佐藤"):
                 failures.append(f"Obituary email failed for {doi}; Bluesky post was recorded")
             # post_to_x(post_text)
         else:
